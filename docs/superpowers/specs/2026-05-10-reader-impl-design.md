@@ -146,12 +146,24 @@ androidApp/src/main/kotlin/com/yuyutian/bookreader/
 │   │   ├── SearchDialog.kt           # 搜索对话框
 │   │   ├── ReaderSettingsDialog.kt    # 设置对话框
 │   │   └── CopilotDialog.kt          # Copilot 对话框
-│   └── reader/adapter/
-│       ├── ChapterAdapter.kt         # 章节列表适配器
-│       ├── BookmarkAdapter.kt         # 书签适配器
-│       └── CopilotMessageAdapter.kt   # AI 消息适配器
+│   ├── reader/adapter/
+│   │   ├── ChapterAdapter.kt         # 章节列表适配器
+│   │   ├── BookmarkAdapter.kt         # 书签适配器
+│   │   └── CopilotMessageAdapter.kt   # AI 消息适配器
+│   └── copilot/
+│       ├── CopilotAgent.kt            # AI Agent 主控
+│       ├── ToolRegistry.kt             # 工具注册中心
+│       ├── SkillManager.kt            # 技能管理器
+│       ├── MemoryManager.kt           # 记忆管理器
+│       ├── tools/
+│       │   ├── FileTool.kt           # 文件工具
+│       │   ├── WebTool.kt            # 网页工具
+│       │   └── BookContextTool.kt    # 书籍上下文工具
+│       └── mcp/
+│           └── McpClientWrapper.kt    # MCP 客户端封装
 └── util/
-    └── AiService.kt                  # AI 服务集成
+    ├── AiService.kt                  # AI 服务集成
+    └── CopilotPreferences.kt          # Copilot 配置存储
 ```
 
 ## 布局文件
@@ -169,7 +181,8 @@ res/layout/
     ├── dialog_directory.xml
     ├── dialog_search.xml
     ├── dialog_copilot.xml
-    └── dialog_copilot_settings.xml
+    ├── dialog_copilot_settings.xml
+    └── dialog_copilot_history.xml
 ```
 
 ## 数据流
@@ -196,29 +209,250 @@ ReaderCore (共享数据)
 DaoFactory → BookDao / ChapterDao
 ```
 
-## AI 集成
+## AI 集成 (Copilot)
 
-### AiService.kt
+### 技术选型
+
+使用 **MCP Kotlin SDK** (官方维护的 Kotlin Multiplatform SDK) 实现 Copilot Agent。
+
+- **MCP Kotlin SDK**: https://github.com/modelcontextprotocol/kotlin-sdk
+- **版本**: v0.12.0+
+- **平台**: JVM (Android), Native, JS, Wasm
+
+### Copilot 架构
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                    CopilotDialog                         │
+├─────────────────────────────────────────────────────────┤
+│  ┌─────────────────────────────────────────────────┐   │
+│  │            AI Agent (MCP Client)                │   │
+│  │  ┌─────────────┐  ┌─────────────┐  ┌─────────┐  │   │
+│  │  │   Skills    │  │    Tools    │  │ Memory  │  │   │
+│  │  │   Manager   │  │   Registry  │  │ Manager │  │   │
+│  │  └─────────────┘  └─────────────┘  └─────────┘  │   │
+│  └─────────────────────────────────────────────────┘   │
+│                          ↓                              │
+│  ┌─────────────────────────────────────────────────┐   │
+│  │            MCP Server (Local/Remote)             │   │
+│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌──────┐ │   │
+│  │  │  File   │ │  Web    │ │  Book   │ │更多..│ │   │
+│  │  │  Tool   │ │ Search  │ │ Context │ │      │ │   │
+│  │  └─────────┘ └─────────┘ └─────────┘ └──────┘ │   │
+│  └─────────────────────────────────────────────────┘   │
+│                          ↓                              │
+│              Claude API / OpenAI API                     │
+└─────────────────────────────────────────────────────────┘
+```
+
+### 核心组件
+
+#### 1. CopilotAgent.kt - AI Agent 主控
 ```kotlin
-class AiService {
-    // API 配置
-    var apiKey: String
-    var baseUrl: String
-    var model: String
+class CopilotAgent(
+    private val apiKey: String,
+    private val baseUrl: String,
+    private val model: String
+) {
+    private val mcpClient: McpClient
+    private val skillManager: SkillManager
+    private val toolRegistry: ToolRegistry
+    private val memoryManager: MemoryManager
 
-    // 对话方法
-    suspend fun chat(messages: List<ChatMessage>): Result<String>
-    suspend fun chatWithContext(bookContent: String, userQuery: String): Result<String>
+    // 发送消息并获取 AI 回复
+    suspend fun chat(message: String): Flow<ChatMessage>
+
+    // 执行技能
+    suspend fun executeSkill(skillId: String, context: Map<String, Any>): Result<Any>
+
+    // 注册工具
+    fun registerTool(tool: CopilotTool)
+
+    // 管理会话历史
+    fun getSessionHistory(): List<ChatMessage>
+    fun clearHistory()
 }
 ```
 
-### ChatMessage 数据类
+#### 2. ToolRegistry.kt - 工具注册中心
 ```kotlin
-data class ChatMessage(
-    val role: String,  // "user" | "assistant" | "system"
-    val content: String,
-    val timestamp: Long = System.currentTimeMillis()
+interface CopilotTool {
+    val name: String
+    val description: String
+    val inputSchema: Map<String, Any>
+
+    suspend fun execute(input: Map<String, Any>): ToolResult
+}
+
+// 内置工具
+class FileEditTool : CopilotTool { ... }
+class WebSearchTool : CopilotTool { ... }
+class BookContextTool : CopilotTool { ... }
+class RegexExtractTool : CopilotTool { ... }
+```
+
+#### 3. SkillManager.kt - 技能管理器
+```kotlin
+data class Skill(
+    val id: String,
+    val name: String,
+    val description: String,
+    val prompt: String,        // 系统提示词
+    val tools: List<String>,    // 允许使用的工具
+    val icon: String
 )
+
+class SkillManager {
+    fun getAllSkills(): List<Skill>
+    fun getSkill(id: String): Skill?
+    fun activateSkill(skillId: String)
+    fun deactivateSkill()
+}
+```
+
+#### 4. MemoryManager.kt - 记忆管理
+```kotlin
+class MemoryManager {
+    // 短期记忆 (会话内)
+    var shortTermMemory: List<MemoryItem>
+
+    // 长期记忆 (持久化)
+    fun saveToLongTerm(key: String, value: String)
+    fun loadFromLongTerm(key: String): String?
+    fun clearShortTerm()
+}
+```
+
+### 内置工具
+
+| 工具名称 | 功能 | 输入参数 |
+|---------|------|---------|
+| `file_read` | 读取文件内容 | `path: string` |
+| `file_write` | 写入文件内容 | `path: string, content: string` |
+| `file_edit` | 编辑文件（正则替换）| `path: string, pattern: string, replacement: string` |
+| `web_search` | 搜索网页 | `query: string, limit?: number` |
+| `web_fetch` | 获取网页内容 | `url: string` |
+| `book_context` | 获取当前阅读上下文 | `type: "current_chapter" \| "book_info" \| "all_chapters"` |
+| `regex_extract` | 正则提取文本 | `text: string, pattern: string` |
+
+### 内置技能 (Skills)
+
+| 技能 ID | 名称 | 描述 | 工具权限 |
+|--------|------|------|---------|
+| `book_reader` | 阅读助手 | 辅助阅读，提供解释、总结 | file_read, book_context |
+| `text_editor` | 文本编辑 | 帮助修改和编辑文本内容 | file_read, file_write, file_edit |
+| `researcher` | 研究助手 | 搜索和整理信息 | web_search, web_fetch, regex_extract |
+| `translator` | 翻译助手 | 翻译文本内容 | 无特殊工具 |
+| `summarizer` | 总结助手 | 总结长文本内容 | regex_extract |
+
+### CopilotDialog.kt 布局
+
+```
+┌─────────────────────────────────────────────────────────┐
+│  ←  Copilot                    📜 🆕 ⚙️              │
+├─────────────────────────────────────────────────────────┤
+│                                                         │
+│  ┌─────────────────────────────────────────────────┐   │
+│  │ [User] 帮我解释这段内容                          │   │
+│  └─────────────────────────────────────────────────┘   │
+│                                                         │
+│  ┌─────────────────────────────────────────────────┐   │
+│  │ [Assistant] 这段内容主要讲述了...                  │   │
+│  │                                                 │   │
+│  │ ┌─────────────────────────────────────────────┐ │   │
+│  │ │ [Tool: web_search] 查询结果...              │ │   │
+│  │ └─────────────────────────────────────────────┘ │   │
+│  └─────────────────────────────────────────────────┘   │
+│                                                         │
+├─────────────────────────────────────────────────────────┤
+│  ▼ Claude 3.5 Sonnet  │  [输入框...]      │  ➤  │       │
+└─────────────────────────────────────────────────────────┘
+```
+
+### 设置页面
+
+```
+┌─────────────────────────────────────────────────────────┐
+│  ←  Copilot 设置                    保存                 │
+├─────────────────────────────────────────────────────────┤
+│                                                         │
+│  API 配置                                               │
+│  ├─ API Key: [************************] [显示]           │
+│  ├─ Base URL: [https://api.anthropic.com     ]         │
+│  └─ 模型: [▼ Claude 3.5 Sonnet          ]              │
+│                                                         │
+│  记忆管理                                               │
+│  ├─ 短期记忆: 5 条                                      │
+│  ├─ 长期记忆: 12 条                                     │
+│  └─ [清除短期记忆] [清除全部记忆]                        │
+│                                                         │
+│  Skills 管理                                            │
+│  ├─ ☑ 阅读助手                                          │
+│  ├─ ☑ 文本编辑                                          │
+│  ├─ ☑ 研究助手                                          │
+│  └─ [+ 添加自定义技能]                                   │
+│                                                         │
+│  用量统计                                               │
+│  ├─ 今日请求: 45 次                                     │
+│  ├─ 今日 Token: 12,345                                 │
+│  └─ 本月消费: $0.23                                    │
+│                                                         │
+└─────────────────────────────────────────────────────────┘
+```
+
+### 数据模型
+
+```kotlin
+// 对话消息
+data class ChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val role: MessageRole,  // user, assistant, system, tool
+    val content: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val toolCalls: List<ToolCall>? = null,
+    val toolResults: List<ToolResult>? = null
+)
+
+enum class MessageRole { USER, ASSISTANT, SYSTEM, TOOL }
+
+// 工具调用
+data class ToolCall(
+    val id: String,
+    val name: String,
+    val input: Map<String, Any>
+)
+
+data class ToolResult(
+    val callId: String,
+    val content: String,
+    val isError: Boolean = false
+)
+
+// 会话
+data class CopilotSession(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val messages: List<ChatMessage> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val activeSkillId: String? = null
+)
+```
+
+### 依赖项
+
+```kotlin
+// MCP Kotlin SDK
+implementation("io.modelcontextprotocol:kotlin-sdk:0.12.0")
+
+// Ktor (MCP 网络层)
+implementation("io.ktor:ktor-client-cio:2.3.8")
+
+// OkHttp (备用网络层)
+implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+// Gson
+implementation("com.google.code.gson:gson:2.10.1")
 ```
 
 ## 实现顺序
@@ -229,8 +463,14 @@ data class ChatMessage(
 4. **Phase 4**: 实现 `DirectoryDialog` 和 `BookmarkAdapter`
 5. **Phase 5**: 实现 `SearchDialog`
 6. **Phase 6**: 实现 `ReaderSettingsDialog` (完整对齐 Legado 设置项)
-7. **Phase 7**: 实现 `CopilotDialog` + `AiService`
-8. **Phase 8**: 集成到 `ReaderActivity` 并测试
+7. **Phase 7**: 实现 `CopilotAgent` + 工具系统
+   - CopilotAgent 主控
+   - ToolRegistry 工具注册
+   - 内置工具实现
+8. **Phase 8**: 实现 `SkillManager` 技能系统
+9. **Phase 9**: 实现 `MemoryManager` 记忆管理
+10. **Phase 10**: 实现 `CopilotDialog` UI + 设置页面
+11. **Phase 11**: 集成到 `ReaderActivity` 并测试
 
 ## 关键实现要点
 
@@ -261,9 +501,15 @@ implementation("androidx.room:room-runtime:2.6.1")
 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
 implementation("com.google.android.material:material:1.11.0")
 
-// 新增：网络请求 (用于 AI API)
+// MCP Kotlin SDK (官方 AI Agent 协议)
+implementation("io.modelcontextprotocol:kotlin-sdk:0.12.0")
+
+// Ktor (MCP 网络层)
+implementation("io.ktor:ktor-client-cio:2.3.8")
+
+// 网络请求 (备用)
 implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-// 新增：JSON 解析 (用于 AI 响应)
+// JSON 解析
 implementation("com.google.code.gson:gson:2.10.1")
 ```
