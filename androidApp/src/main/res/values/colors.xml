@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App Colors -->
+    <color name="ic_launcher_background">#3E2723</color>
+
+    <!-- Primary Colors - Warm Brown Theme -->
+    <color name="primary">#5D4037</color>
+    <color name="primary_dark">#3E2723</color>
+    <color name="primary_light">#8D6E63</color>
+
+    <!-- Accent -->
+    <color name="accent">#FF7043</color>
+    <color name="accent_dark">#E64A19</color>
+
+    <!-- Background Colors - Warm Paper Tones -->
+    <color name="background">#FAF6F1</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="card_background">#FFFFFF</color>
+
+    <!-- Text Colors -->
+    <color name="text_primary">#3E2723</color>
+    <color name="text_secondary">#6D4C41</color>
+    <color name="text_hint">#A1887F</color>
+    <color name="text_on_primary">#FFFFFF</color>
+
+    <!-- Reader Colors -->
+    <color name="reader_bg">#FBF7F0</color>
+    <color name="reader_text">#424242</color>
+    <color name="reader_title">#3E2723</color>
+
+    <!-- Status Colors -->
+    <color name="divider">#E0E0E0</color>
+    <color name="ripple">#20000000</color>
+    <color name="shadow">#1A000000</color>
+
+    <!-- Progress Colors -->
+    <color name="progress_background">#E0E0E0</color>
+    <color name="progress_fill">#8D6E63</color>
+
+    <!-- Legacy -->
+    <color name="colorPrimary">@color/primary</color>
+    <color name="colorPrimaryDark">@color/primary_dark</color>
+    <color name="colorAccent">@color/accent</color>
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+    <color name="reader_background">@color/reader_bg</color>
+
+    <!-- Reader UI -->
+    <color name="white_70">#B3FFFFFF</color>
+    <color name="primary_dark_transparent">#E63E2723</color>
+</resources>
